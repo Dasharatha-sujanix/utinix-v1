@@ -1,6 +1,6 @@
 # My work, end to end: Dasharatha
 
-**Utinix v1 · Work playbook · version 1.0 · 15 Dec 2026**
+**Utinix v1 · Work playbook · version 1.1 · 15 Dec 2026**
 
 Role: **Conduit** (owner), the in-process AI gateway: the single front door every chat-model call
 passes through. Team `@SujanixPvtLtd/conduit`.
@@ -15,21 +15,21 @@ open it.
 | **What** | A module inside the API process, not a service. It checks who is calling, applies quotas, routes to a model alias and logs the request. No LiteLLM ([ADR 0002](https://github.com/SujanixPvtLtd/utinix-v1/blob/main/docs/adr/0002-licence-policy.md)); the decision is [ADR 0012](https://github.com/SujanixPvtLtd/utinix-v1/blob/main/docs/adr/0012-conduit-in-process-gateway.md). |
 | **Where** | `backend/src/utinix/conduit/`, running on Spark A, 192.168.0.127, in front of the vLLM `reason` server (aliases `reason`, `draft`, `swift`). |
 | **Limits** | 32 generations at once (matches vLLM `max_num_seqs`), the rest get 429 at once · per-user and per-department token buckets · circuit breaker per model server (5 failures, 30 s) · policy cached 30 s with a 2 s deadline. |
-| **Code** | About 1,500 lines of Python, standard library only. 217 Conduit tests; CI green on [PR #35](https://github.com/SujanixPvtLtd/utinix-v1/pull/35). |
+| **Code** | About 1,500 lines of Python, standard library only, with 244 Conduit tests. On main since 15 Dec: [PR #35](https://github.com/SujanixPvtLtd/utinix-v1/pull/35), squash commit `7556d73`. |
 | **Monitoring** | Grafana for the office: **http://192.168.0.127:13000** (view without login). Conduit logs `conduit.request` and a span per request; gateway metrics are Stage 8. |
-| **Status** | Stages 0-3 done. Stage 4 needs four actions from me. Stages 5-9 are next. |
+| **Status** | Stages 0-4 done: Conduit P0 is merged. Two decisions are open (Madhan in Stage 7, Kartick in Stage 9). Stages 5-9 are next. |
 
 ## Who waits on me, and who I wait on
 
 | Person | Layer | Between us | Status |
 |---|---|---|---|
-| Madhan | Weave | Weave calls `GatewayPort.stream` / `complete` and shows our error codes in the SSE `error` event | Port and `FakeGateway` ready in PR #35; wiring is Stage 7 |
+| Madhan | Weave | Weave calls `GatewayPort.stream` / `complete` and shows our error codes in the SSE `error` event | On main: `GatewayPort`, `FakeGateway`, `GatewayFailure`. Needs his OK on how Weave handles gateway errors; wiring is Stage 7 |
 | Joel | Converse admin | Console pages for routes, request log and policies (`/admin/v1/gateway/*`) | Stage 6, contract first |
 | Lourdu Raju | Cortex, Pulse | I call Cortex's `ChatModelPort`; I need gateway metrics in Pulse and access for a live test | Cortex ready; metrics Stage 8 |
 | Rajesh | Keystone | I need `Principal` from `current_user()` | Waiting; Conduit's `Caller` Protocol stands in |
 | Kartick | Policy | I read `gateway.limits` per department; values change only by four-eyes (I-9) | Waiting; numbers are Stage 9 |
 | Indra | Vault | `GatewayRequestRepository` stores the request log, 180 days | Waiting; Stage 6 |
-| Leads | Repo | `size/large-ok` on PR #35; a wall so nothing bypasses Conduit | Stage 4 and Stage 7 |
+| Leads | Repo | A wall so nothing bypasses Conduit | Stage 7 |
 
 ## Stage 0 · Onboarding and spec · DONE
 
@@ -46,9 +46,9 @@ open it.
     - Run `git fetch origin` before starting anything.
     - Push branches to **origin**, not my fork. CI's `trust` job skips the backend and web jobs for fork PRs, so `ci-ok` can never pass from a fork.
     - Read the neighbour's `ports.py` first, and build against their fakes.
-- **Done when:** one branch, current with main. **Proof:** `feat/AD-GW-10-conduit-gateway`.
+- **Done when:** one branch, current with main. **Proof:** [PR #35](https://github.com/SujanixPvtLtd/utinix-v1/pull/35), from `feat/AD-GW-10-conduit-gateway` (deleted after the merge).
 
-## Stage 2 · Conduit P0 core · DONE (PR #35, in review)
+## Stage 2 · Conduit P0 core · DONE (merged in #35)
 
 - **Who:** me, with three AI agents (limits, audit and policy, docs) working on separate files.
 - **What I built:** every request is admitted in this order and denied at the first failing step. Every step fails closed.
@@ -90,21 +90,15 @@ open it.
     - The breaker is per model server, not per alias, and `overloaded` no longer resets its count.
     - Hindi and other non-ASCII text counts 1 character per token, so it is no longer under-reserved.
     - Errors cross the Weave wall structurally (`GatewayFailure`). This needs Madhan's OK (Stage 4).
-- **Done when:** every finding has a fix and a regression test. **Proof:** each regression test fails when its fix is reverted (mutation check); CI green on PR #35.
+- **Done when:** every finding has a fix and a regression test. **Proof:** each regression test fails when its fix is reverted (mutation check); CI green, merged in #35.
 
-## Stage 4 · Get PR #35 merged · MY ACTIONS NEEDED
+## Stage 4 · Review and merge · DONE (15 Dec)
 
-- **Who:** me (an AI agent cannot approve or attest for me).
-
-**Step 1.** Read every line of [PR #35](https://github.com/SujanixPvtLtd/utinix-v1/pull/35) and tick the "AI-assisted … I have read every line" box.
-
-**Step 2.** Ask a lead for the `size/large-ok` label (about 1,500 source lines, 1,900 test lines).
-
-**Step 3.** Ask Madhan to confirm how Weave receives gateway errors: the `GatewayFailure` Protocol, mirrored in Weave's ports (ADR 0012, "Errors across the layer wall").
-
-**Step 4.** Get a review from a code owner who is not me, then squash-merge.
-
-- **Done when:** PR #35 is on main and `make ci` is green there.
+- **Who:** Lourdu Raju reviewed the Conduit and Cortex boundary (8 comments, all fixed and answered inline), then merged [PR #35](https://github.com/SujanixPvtLtd/utinix-v1/pull/35) into main as `7556d73`.
+- **Carried forward:** two points from the review need a person, not code:
+    - Madhan's OK on how Weave receives gateway errors (first step of Stage 7).
+    - Policy's decision on callers without a department (Stage 9).
+- **Done when:** Conduit is on main and CI is green there. **Proof:** `7556d73` on main, 244 Conduit tests passing; my fork's main is in sync.
 
 ## Stage 5 · Live smoke test on Spark A · NEXT (half a day)
 
@@ -133,6 +127,7 @@ open it.
 
 - **Who:** me with Madhan (Weave) and the leads (walls).
 - **What I do:**
+    - **First, Madhan's OK** on gateway errors: Weave mirrors the `GatewayFailure` Protocol in its own ports, or, as the fallback, the error types move to `utinix.contracts` with the leads ([ADR 0012](https://github.com/SujanixPvtLtd/utinix-v1/blob/main/docs/adr/0012-conduit-in-process-gateway.md), "Errors across the layer wall").
     - **Wiring:** the API builds `Gateway` once: `GatewayConfig.from_env` (needs `UTINIX_CONDUIT_HMAC_KEY`, 32+ bytes hex, kept on the Spark, never in the repo), plus the Cortex client, Policy and the Vault sink. Weave receives it as `GatewayPort`, and `Gateway.flush()` runs at shutdown.
     - **Errors:** the API maps each `GatewayError` to its HTTP status, and Weave sends `sse_error()` as the SSE `error` event, so the UI shows "busy, retry in N s".
     - **Wall:** an import-linter contract so Weave cannot reach Cortex's chat client directly. The README's "import-linter keeps it that way" then becomes true.
@@ -153,7 +148,8 @@ open it.
 - **What I do:**
     - Propose `gateway.limits` per department: user and department tokens per minute and burst size. One rule is fixed: a user's burst must hold one `draft` (prompt plus 8,192 output tokens), or every draft is refused as `request_too_large`.
     - Start generous, then lower using Stage 8 data. Every change goes through an approved ChangeRequest (I-9).
-- **Done when:** the limits are in Policy and approved, and no department is throttled in normal use.
+    - Decide whether callers without a department keep sharing one `department:unassigned` bucket. Today one heavy user there can slow the others; the options are to skip the department bucket for them or to key it per user ([ADR 0012](https://github.com/SujanixPvtLtd/utinix-v1/blob/main/docs/adr/0012-conduit-in-process-gateway.md), open decision).
+- **Done when:** the limits are in Policy and approved, the unassigned-bucket decision is recorded in ADR 0012, and no department is throttled in normal use.
 
 ## Stage 10 · P1 and the switch triggers · LATER
 
@@ -188,7 +184,7 @@ Render this playbook to PDF (needs `markdown` and Chrome):
 | What | Link |
 |---|---|
 | Repository | https://github.com/SujanixPvtLtd/utinix-v1 |
-| My PR | https://github.com/SujanixPvtLtd/utinix-v1/pull/35 |
+| Merged PR (Conduit P0) | https://github.com/SujanixPvtLtd/utinix-v1/pull/35 |
 | This playbook (Markdown / PDF) | https://github.com/SujanixPvtLtd/utinix-v1/blob/main/docs/playbook/dasharatha-conduit-playbook.md · [PDF](https://github.com/SujanixPvtLtd/utinix-v1/blob/main/docs/playbook/dasharatha-conduit-playbook.pdf) |
 | Conduit guide and design | https://github.com/SujanixPvtLtd/utinix-v1/blob/main/backend/src/utinix/conduit/README.md |
 | ADR 0012 (Conduit) | https://github.com/SujanixPvtLtd/utinix-v1/blob/main/docs/adr/0012-conduit-in-process-gateway.md |
