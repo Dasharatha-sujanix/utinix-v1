@@ -1,0 +1,5 @@
+packages:
+  - chat
+  - admin
+  - shared
+  - design
