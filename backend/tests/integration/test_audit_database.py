@@ -1,4 +1,4 @@
-"""Database utinix_audit: hash-chained, append-only audit events (AD-MO-05, I-11)."""
+"""Database utinix_audit: hash-chained, append-only audit events (AD-MO-05, CO-10, I-11)."""
 
 from __future__ import annotations
 
@@ -155,11 +155,28 @@ def test_a_removed_tail_is_found(conn: Connection) -> None:
     assert verify(conn, org) == 3
 
 
+def test_tool_calls_are_append_only(conn: Connection) -> None:
+    org = uuid.uuid4()
+    as_role(conn, "utinix_audit_writer", org)
+    conn.execute(
+        text("INSERT INTO audit.tool_call_audit (org_id, run_id, tool, args_sha256, outcome, "
+             "latency_ms) VALUES (:o, :r, 'billing.lookup', :h, 'success', 85)"),
+        {"o": org, "r": uuid.uuid4(), "h": "a" * 64},
+    )  # fmt: skip
+    conn.execute(text("SAVEPOINT s"))
+    with pytest.raises(ProgrammingError, match="permission denied"):
+        conn.execute(text("DELETE FROM audit.tool_call_audit"))
+    conn.execute(text("ROLLBACK TO SAVEPOINT s"))
+    conn.execute(text("RESET ROLE"))
+    with pytest.raises(DBAPIError, match="append-only"):
+        conn.execute(text("DELETE FROM audit.tool_call_audit"))
+
+
 def test_audit_migrations_round_trip(audit_engine: Engine) -> None:
     _upgrade(audit_engine, "base")
     _upgrade(audit_engine, "head")
     with audit_engine.connect() as c:
-        assert c.execute(text("SELECT to_regclass('audit.audit_event')")).scalar_one()
+        assert c.execute(text("SELECT to_regclass('audit.tool_call_audit')")).scalar_one()
 
 
 def test_auditors_see_and_verify_only_their_own_org(conn: Connection) -> None:
@@ -184,4 +201,16 @@ def test_event_time_stays_near_the_clock(conn: Connection, shift: str) -> None:
                  "outcome) VALUES (:o, now() + CAST(:shift AS interval), 'system', 'job.ran', "
                  "'job', 'success')"),
             {"o": org, "shift": shift},
+        )  # fmt: skip
+
+
+def test_tool_call_time_stays_near_the_clock(conn: Connection) -> None:
+    org = uuid.uuid4()
+    as_role(conn, "utinix_audit_writer", org)
+    with pytest.raises(DBAPIError, match="within the last 30 days"):
+        conn.execute(
+            text("INSERT INTO audit.tool_call_audit (org_id, at, run_id, tool, args_sha256, "
+                 "outcome, latency_ms) VALUES (:o, now() - interval '1 year', :r, 'search.docs', "
+                 ":h, 'success', 5)"),
+            {"o": org, "r": uuid.uuid4(), "h": "0" * 64},
         )  # fmt: skip
