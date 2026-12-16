@@ -5,10 +5,11 @@ Owner: Vault (Indra).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 RRF_K = 60  # reciprocal-rank fusion constant, shared by the SQL function and the fake
@@ -140,3 +141,93 @@ class GatewayRequestRepository(Protocol):
     """
 
     async def write(self, record: GatewayRequestRow) -> None: ...
+
+
+AuditOutcome = Literal["success", "denied", "failure"]
+ActorKind = Literal["user", "service", "system"]
+DetailValue = str | int | bool | None
+_DETAIL_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_DETAIL_TEXT = re.compile(r"^[A-Za-z0-9_.:/-]{0,120}$")  # codes and ids: no spaces, no prose
+# The same shapes as the CHECK constraints in the audit database, so the fake rejects what it does.
+_ACTION = re.compile(r"^[a-z][a-z0-9_.]{1,79}$")
+_OBJECT_TYPE = re.compile(r"^[a-z][a-z0-9_.]{1,63}$")
+_ACTOR_HMAC = re.compile(r"^[A-Za-z0-9_=+/-]{16,128}$")
+
+
+def _check_actor(actor_hmac: str | None) -> None:
+    if actor_hmac is not None and not _ACTOR_HMAC.match(actor_hmac):
+        raise ValueError("actor_hmac must be a keyed hash (16-128 URL-safe characters)")
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEvent:
+    """One audit event (AD-MO-05). Codes, ids and HMACs only: never content (I-1).
+
+    `details` values must be short codes, ids, numbers or booleans; a string with spaces is
+    rejected, because prose in an audit row is how user text leaks into a 180-day store.
+    """
+
+    org_id: UUID
+    action: str
+    object_type: str
+    outcome: AuditOutcome
+    actor_kind: ActorKind
+    actor_hmac: str | None = None
+    object_id: str | None = None
+    request_id: UUID | None = None
+    at: datetime | None = None  # when it happened; None = now
+    details: Mapping[str, DetailValue] = field(default_factory=dict[str, DetailValue])
+
+    def __post_init__(self) -> None:
+        if (self.actor_kind == "user") != (self.actor_hmac is not None):
+            raise ValueError("actor_hmac is required for users and only for users")
+        _check_actor(self.actor_hmac)
+        if not _ACTION.match(self.action):
+            raise ValueError("action must be a dotted code, e.g. change_request.applied")
+        if not _OBJECT_TYPE.match(self.object_type):
+            raise ValueError("object_type must be a dotted code")
+        if self.object_id is not None and len(self.object_id) > 200:
+            raise ValueError("object_id is longer than 200 characters")
+        if self.at is not None:
+            require_aware(self.at)
+        for key, value in self.details.items():
+            if not _DETAIL_KEY.match(key):
+                raise ValueError(f"bad audit detail key: {key!r}")
+            if isinstance(value, str) and not _DETAIL_TEXT.match(value):
+                raise ValueError(f"audit detail {key!r} must be a code or id, not text")
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """One agent tool call (CO-10). The arguments are stored only as their SHA-256."""
+
+    org_id: UUID
+    run_id: UUID
+    tool: str
+    args_sha256: str
+    outcome: Literal["success", "denied", "failure", "timeout"]
+    latency_ms: int
+    actor_hmac: str | None = None
+    at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[0-9a-f]{64}", self.args_sha256):
+            raise ValueError("args_sha256 must be a lowercase hex SHA-256")
+        if not _ACTION.match(self.tool):
+            raise ValueError("tool must be a dotted code, e.g. search.docs")
+        if self.latency_ms < 0:
+            raise ValueError("latency_ms must not be negative")
+        _check_actor(self.actor_hmac)
+        if self.at is not None:
+            require_aware(self.at)
+
+
+class AuditRepository(Protocol):
+    """Appends to the `utinix_audit` database as `utinix_audit_writer`. Errors raise.
+
+    Events are hash-chained per org by the database; callers cannot set the chain fields.
+    """
+
+    async def record(self, event: AuditEvent) -> None: ...
+
+    async def record_tool_call(self, call: ToolCall) -> None: ...
